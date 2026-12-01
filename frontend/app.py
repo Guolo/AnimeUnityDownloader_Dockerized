@@ -17,6 +17,17 @@ DB_PATH = os.environ.get("SCHEDULES_DB_PATH", "/app/data/schedules.db")
 
 ITALIAN_WEEKDAYS = ["lunedi", "martedi", "mercoledi", "giovedi", "venerdi", "sabato", "domenica"]
 
+# Lingua dell'audio da scaricare: "ita" (doppiato) o "jpn" (originale giapponese).
+# Sono i codici usati dal sito e accettati da `anime_downloader.py --lang`.
+VALID_LANGUAGES = ("ita", "jpn")
+DEFAULT_LANGUAGE = "ita"
+
+
+def clean_language(value):
+    """Normalizza la lingua: valori mancanti o non validi -> default (ita)."""
+    value = (value or "").strip().lower()
+    return value if value in VALID_LANGUAGES else DEFAULT_LANGUAGE
+
 # Orario a cui lo scheduler controlla le programmazioni giornaliere.
 # Configurabile via variabile d'ambiente SCHEDULER_TIME nel formato "HH:MM"
 # (es. SCHEDULER_TIME=06:00 nel file .env). Se assente o malformata, si usa 08:00.
@@ -68,6 +79,7 @@ def init_db():
             ),
             end_date DATE,
             custom_folder TEXT,
+            language TEXT DEFAULT 'ita',
             last_downloaded_episode INTEGER DEFAULT 0,
             consecutive_failures INTEGER DEFAULT 0,
             active BOOLEAN DEFAULT 1,
@@ -81,6 +93,11 @@ def init_db():
     if "consecutive_failures" not in existing_columns:
         db.execute("ALTER TABLE scheduled_downloads ADD COLUMN consecutive_failures INTEGER DEFAULT 0")
         print("[init_db] Migrazione: aggiunta colonna consecutive_failures.")
+
+    # Migrazione: colonna lingua. Le programmazioni già esistenti ricevono 'ita'.
+    if "language" not in existing_columns:
+        db.execute("ALTER TABLE scheduled_downloads ADD COLUMN language TEXT DEFAULT 'ita'")
+        print("[init_db] Migrazione: aggiunta colonna language.")
 
     db.commit()
     db.close()
@@ -128,6 +145,7 @@ def row_to_dict(row):
         "day_of_week": row["day_of_week"],
         "end_date": row["end_date"],
         "custom_folder": row["custom_folder"],
+        "language": clean_language(row["language"]),
         "last_downloaded_episode": row["last_downloaded_episode"],
         "consecutive_failures": row["consecutive_failures"],
         "running": is_running(row["id"]),
@@ -136,7 +154,7 @@ def row_to_dict(row):
 
 # ══════════════════════════ Download (condiviso tra form manuale e scheduler) ══════════════════════════
 
-def build_download_command(anime_url, tipo, start=None, end=None, episodes=None, custom_folder=None):
+def build_download_command(anime_url, tipo, start=None, end=None, episodes=None, custom_folder=None, language=None):
     custom_path = FILM_PATH if tipo == "film" else SERIE_PATH
 
     cmd_parts = [
@@ -157,16 +175,18 @@ def build_download_command(anime_url, tipo, start=None, end=None, episodes=None,
     if custom_folder:
         cmd_parts += ["--subfolder", shlex.quote(custom_folder)]
 
+    cmd_parts += ["--lang", shlex.quote(clean_language(language))]
+
     return " ".join(cmd_parts)
 
 
-def run_download(anime_url, tipo, start=None, end=None, episodes=None, custom_folder=None):
+def run_download(anime_url, tipo, start=None, end=None, episodes=None, custom_folder=None, language=None):
     """Avvia il download in background, senza attendere l'esito (usato dal form manuale)."""
-    command = build_download_command(anime_url, tipo, start, end, episodes, custom_folder)
+    command = build_download_command(anime_url, tipo, start, end, episodes, custom_folder, language)
     subprocess.Popen(["bash", "-c", command])
 
 
-def run_download_and_wait(anime_url, tipo, episodes, custom_folder=None):
+def run_download_and_wait(anime_url, tipo, episodes, custom_folder=None, language=None):
     """Avvia il download e ASPETTA che finisca, restituendo True solo se ha trovato
     ed effettivamente scaricato l'episodio richiesto (usato dallo scheduler).
 
@@ -174,7 +194,7 @@ def run_download_and_wait(anime_url, tipo, episodes, custom_folder=None):
     (es. non ancora uscito): in quel caso NON va considerato un successo, così lo
     scheduler ritenterà lo stesso episodio la prossima volta.
     """
-    command = build_download_command(anime_url, tipo, episodes=episodes, custom_folder=custom_folder)
+    command = build_download_command(anime_url, tipo, episodes=episodes, custom_folder=custom_folder, language=language)
     result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
 
     if result.returncode == 0:
@@ -201,11 +221,12 @@ def attempt_schedule_download(db, row, count_failures=True):
     """
     next_episode = row["last_downloaded_episode"] + 1 if row["last_downloaded_episode"] else row["start_episode"]
 
-    print(f"[scheduler] Avvio download programmato: id={row['id']} url={row['anime_url']} episodio={next_episode} cartella={row['custom_folder']}")
+    print(f"[scheduler] Avvio download programmato: id={row['id']} url={row['anime_url']} episodio={next_episode} cartella={row['custom_folder']} lingua={clean_language(row['language'])}")
 
     try:
         success, detail = run_download_and_wait(
-            row["anime_url"], "serie", episodes=next_episode, custom_folder=row["custom_folder"]
+            row["anime_url"], "serie", episodes=next_episode, custom_folder=row["custom_folder"],
+            language=row["language"],
         )
         if success:
             db.execute(
@@ -322,6 +343,7 @@ def index():
         episodes = request.form.get("episodes", "").strip()
         tipo = request.form.get("tipo")
         custom_folder = clean_folder(request.form.get("custom_folder"))
+        language = clean_language(request.form.get("lang"))
 
         if not anime_url:
             return render_template("index.html", message="❌ Errore: URL mancante")
@@ -332,7 +354,7 @@ def index():
             run_download(
                 anime_url, tipo,
                 start=start or None, end=end or None, episodes=episodes or None,
-                custom_folder=custom_folder,
+                custom_folder=custom_folder, language=language,
             )
         except Exception as e:
             return render_template("index.html", message=f"❌ Errore durante l'esecuzione: {e}")
@@ -372,10 +394,10 @@ def create_schedule():
     db = get_db()
     cur = db.execute(
         """
-        INSERT INTO scheduled_downloads (anime_url, start_episode, day_of_week, end_date, custom_folder)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO scheduled_downloads (anime_url, start_episode, day_of_week, end_date, custom_folder, language)
+        VALUES (?, ?, ?, ?, ?, ?)
         """,
-        (data["anime_url"], data["start_episode"], data["day_of_week"], data.get("end_date"), clean_folder(data.get("custom_folder"))),
+        (data["anime_url"], data["start_episode"], data["day_of_week"], data.get("end_date"), clean_folder(data.get("custom_folder")), clean_language(data.get("language"))),
     )
     db.commit()
 
@@ -421,7 +443,7 @@ def update_schedule(schedule_id):
     db.execute(
         """
         UPDATE scheduled_downloads
-        SET anime_url = ?, start_episode = ?, day_of_week = ?, end_date = ?, custom_folder = ?,
+        SET anime_url = ?, start_episode = ?, day_of_week = ?, end_date = ?, custom_folder = ?, language = ?,
             last_downloaded_episode = ?, consecutive_failures = 0
         WHERE id = ?
         """,
@@ -431,6 +453,7 @@ def update_schedule(schedule_id):
             data["day_of_week"],
             data.get("end_date") or None,
             clean_folder(data.get("custom_folder")),
+            clean_language(data.get("language")),
             0 if restart else row["last_downloaded_episode"],
             schedule_id,
         ),

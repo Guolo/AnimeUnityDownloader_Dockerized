@@ -178,9 +178,9 @@
     }
     .divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: var(--color-divider-line); }
 
-    .tipo-group { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .tipo-group, .lang-group { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
-    .tipo-btn {
+    .tipo-btn, .lang-btn {
       padding: 10px;
       border: 1px solid var(--border-input);
       border-radius: 8px;
@@ -191,8 +191,8 @@
       cursor: pointer;
       transition: all 0.15s;
     }
-    .tipo-btn:hover { border-color: var(--color-divider); color: var(--color-text); }
-    .tipo-btn.active {
+    .tipo-btn:hover, .lang-btn:hover { border-color: var(--color-divider); color: var(--color-text); }
+    .tipo-btn.active, .lang-btn.active {
       background: var(--bg-tipo-active);
       border-color: var(--border-tipo-active);
       color: var(--color-tipo-active);
@@ -454,6 +454,15 @@
           <input type="hidden" name="tipo" id="tipo" value="serie">
         </div>
 
+        <div class="field">
+          <label>Lingua</label>
+          <div class="lang-group">
+            <div class="lang-btn active" data-value="ita" onclick="selectLang(this)">ITA</div>
+            <div class="lang-btn" data-value="jpn" onclick="selectLang(this)">JAP</div>
+          </div>
+          <input type="hidden" name="lang" id="lang" value="ita">
+        </div>
+
         <button type="submit" class="submit-btn">Avvia download</button>
       </form>
 
@@ -519,6 +528,15 @@
           <div class="hint">Se lasciata vuota, viene usata la cartella di default.</div>
         </div>
 
+        <div class="field">
+          <label>Lingua</label>
+          <div class="lang-group">
+            <div class="lang-btn active" data-value="ita" onclick="selectLang(this)">ITA</div>
+            <div class="lang-btn" data-value="jpn" onclick="selectLang(this)">JAP</div>
+          </div>
+          <input type="hidden" id="sch_lang" value="ita">
+        </div>
+
         <div class="modal-actions">
           <button type="button" class="btn-secondary" onclick="closeModal()">Annulla</button>
           <button type="submit" class="btn-primary" id="modal-submit">Crea programmazione</button>
@@ -570,6 +588,21 @@
       document.querySelectorAll('.tipo-btn').forEach(b => b.classList.remove('active'));
       el.classList.add('active');
       document.getElementById('tipo').value = el.dataset.value;
+    }
+
+    /* Selettore lingua ITA / JAP (usato sia dal form singolo sia dal modale) */
+    const LANG_LABELS = { ita: 'ITA', jpn: 'JAP' };
+
+    function setLang(hiddenId, value) {
+      const input = document.getElementById(hiddenId);
+      input.value = value;
+      input.closest('.field').querySelectorAll('.lang-btn')
+        .forEach(b => b.classList.toggle('active', b.dataset.value === value));
+    }
+
+    function selectLang(el) {
+      const input = el.closest('.field').querySelector('input[type=hidden]');
+      setLang(input.id, el.dataset.value);
     }
 
     function validateForm() {
@@ -634,7 +667,7 @@
           <div class="schedule-info">
             <div class="schedule-url" title="${escapeHtml(s.anime_url)}">${escapeHtml(parseAnimeTitle(s.anime_url))}</div>
             <div class="schedule-meta">
-              ${DAY_LABELS[s.day_of_week] || s.day_of_week} · ${s.last_downloaded_episode > 0 ? 'prossimo episodio: ' + (s.last_downloaded_episode + 1) : "dall'episodio " + s.start_episode}
+              ${DAY_LABELS[s.day_of_week] || s.day_of_week} · ${LANG_LABELS[s.language] || 'ITA'} · ${s.last_downloaded_episode > 0 ? 'prossimo episodio: ' + (s.last_downloaded_episode + 1) : "dall'episodio " + s.start_episode}
               ${s.custom_folder ? ' · cartella ' + escapeHtml(s.custom_folder) : ''}
               ${s.end_date ? ' · fino al ' + formatDate(s.end_date) : ' · nessuna scadenza'}
               ${s.consecutive_failures > 0 ? ` · ⚠️ ${s.consecutive_failures}/4 tentativi falliti` : ''}
@@ -708,6 +741,7 @@
     function openModal() {
       editingId = null;
       document.getElementById('scheduleForm').reset();
+      setLang('sch_lang', 'ita');
       setModalMode(false);
       document.getElementById('modal-overlay').classList.remove('hidden');
     }
@@ -724,6 +758,7 @@
       document.getElementById('sch_day').value = s.day_of_week;
       document.getElementById('sch_end').value = s.end_date || '';
       document.getElementById('sch_folder').value = s.custom_folder || '';
+      setLang('sch_lang', s.language || 'ita');
       document.getElementById('modal-overlay').classList.remove('hidden');
     }
 
@@ -740,7 +775,8 @@
         start_episode: parseInt(document.getElementById('sch_episode').value, 10),
         day_of_week: document.getElementById('sch_day').value,
         end_date: document.getElementById('sch_end').value || null,
-        custom_folder: document.getElementById('sch_folder').value.trim() || null
+        custom_folder: document.getElementById('sch_folder').value.trim() || null,
+        language: document.getElementById('sch_lang').value
       };
 
       if (editingId !== null) {
