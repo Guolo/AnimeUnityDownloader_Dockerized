@@ -26,16 +26,33 @@ def remove_special_characters(input_string: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_.-]", "", input_string)
 
 
-def get_episode_filename(download_link: str) -> str | None:
-    """Extract the file name from the provided episode download link."""
-    if download_link:
-        try:
-            filename = unquote(download_link.split("=")[-1])  # Original name
-            return remove_special_characters(filename)        # Cleaned name
+def get_episode_filename(
+    download_link: str,
+    response: Response | None = None,
+) -> str | None:
+    """Extract a sanitized .mp4 filename from response headers or URL."""
+    if response is not None:
+        disposition = response.headers.get("Content-Disposition", "")
+        match = re.search(
+            r'filename\*?=(?:UTF-8\'\')?"?([^";]+)"?',
+            disposition,
+            re.IGNORECASE,
+        )
+        if match:
+            cleaned = remove_special_characters(unquote(match.group(1).strip()))
+            if cleaned.lower().endswith(".mp4"):
+                return cleaned
 
-        except IndexError as indx_err:
-            message = f"Error while extracting the file name: {indx_err}"
-            logging.exception(message)
+        final_path_name = unquote(response.url.split("?")[0].rstrip("/").split("/")[-1])
+        cleaned_url_name = remove_special_characters(final_path_name)
+        if cleaned_url_name.lower().endswith(".mp4"):
+            return cleaned_url_name
+
+    if download_link and "=" in download_link:
+        filename = unquote(download_link.split("=")[-1])
+        cleaned = remove_special_characters(filename)
+        if cleaned.lower().endswith(".mp4"):
+            return cleaned
 
     return None
 
@@ -83,12 +100,16 @@ def run_in_parallel(
     items: list,
     anime_name: str,
     *args: tuple,
-) -> None:
+) -> list[bool]:
     """Execute a function in parallel for a list of items, tracking progress.
 
     Progress for every item is kept in a shared dict (protected by a lock) and
     persisted to ``progress.json`` after each update, so the web frontend can
     poll it. There is no terminal UI involved.
+
+    ``func`` must return ``True`` on success and ``False`` on failure. An
+    exception raised by a worker is logged and counted as a failure. Returns
+    one bool per item, in order.
     """
     num_items = len(items)
     episodes_progress: dict[int, dict] = {
@@ -96,6 +117,7 @@ def run_in_parallel(
         for indx in range(num_items)
     }
     progress_lock = threading.Lock()
+    results: list[bool] = []
 
     with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as executor:
         futures = [
@@ -108,4 +130,11 @@ def run_in_parallel(
             for indx, item in enumerate(items)
         ]
         for future in futures:
-            future.result()
+            try:
+                results.append(bool(future.result()))
+
+            except Exception:  # noqa: BLE001
+                logging.exception("Download worker failed")
+                results.append(False)
+
+    return results
